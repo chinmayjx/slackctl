@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { getDefaultWatermark, loadStore, resolveAccount, saveStore } from './config.js';
 import { authAttach, authLogin, authLogout, authUse } from './auth.js';
 import { getDaemonHealth, slackCall, stopAllDaemons, stopDaemon } from './client.js';
-import { getThreads, getUnreads, readMessages, replyMessage, searchMessages } from './slack.js';
+import { downloadFile, getThreads, getUnreads, readMessages, replyMessage, searchMessages, type FileRef } from './slack.js';
 
 const HELP = `slackctl — Slack CLI using your own browser session (never marks read)
 
@@ -25,6 +25,7 @@ Slack:
   slackctl search <query> [--limit N]                 Search messages across the workspace
   slackctl reply <target> <text> [--thread TS] [--broadcast] [--mark-read] [--watermark TEXT | --no-watermark]
                                                       Reply while preserving your read cursor
+  slackctl download <file-id|url> [--out PATH|DIR]    Download an attached file (ids shown by \`read\`)
   slackctl api <method> [key=value ...]               Call any Slack Web API method directly
 
 Config:
@@ -78,6 +79,11 @@ function strFlag(flags: Record<string, string | boolean>, key: string): string |
 function numFlag(flags: Record<string, string | boolean>, key: string): number | undefined {
   const v = strFlag(flags, key);
   return v !== undefined ? Number(v) : undefined;
+}
+
+function fileLine(f: FileRef, indent: string): string {
+  const size = f.size !== undefined ? `, ${f.size >= 1024 * 1024 ? (f.size / 1024 / 1024).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1024)) + ' KB'}` : '';
+  return `${indent}[file] ${f.name} (${f.mimetype || 'unknown'}${size}) id=${f.id}`;
 }
 
 function formatMs(ms: number): string {
@@ -260,7 +266,13 @@ async function main() {
       console.log(`${data.label} (${data.channelId}) — ${data.messages.length} message(s):`);
       for (const m of data.messages) {
         const replies = m.replyCount ? ` [${m.replyCount} replies, ts=${m.ts}]` : ` [ts=${m.ts}]`;
-        console.log(`\n[${m.time}] ${m.user}${replies}\n${m.text || '(no text)'}`);
+        const hasExtras = Boolean(m.files?.length || m.forwarded?.length);
+        console.log(`\n[${m.time}] ${m.user}${replies}\n${m.text || (hasExtras ? '' : '(no text)')}`.trimEnd());
+        for (const f of m.files || []) console.log(fileLine(f, '  '));
+        for (const fw of m.forwarded || []) {
+          console.log(`  [forwarded from ${fw.author}] ${fw.text}`.trimEnd());
+          for (const f of fw.files) console.log(fileLine(f, '    '));
+        }
       }
       return;
     }
@@ -318,6 +330,14 @@ async function main() {
               : ' · no prior read cursor'
         }`
       );
+      return;
+    }
+
+    case 'download': {
+      const ref = need(sub, 'file id (F…) or file URL');
+      const res = await downloadFile(account, ref, strFlag(flags, 'out'));
+      if (asJson) return console.log(JSON.stringify(res, null, 2));
+      console.log(`Saved ${res.path} (${res.bytes} bytes, ${res.contentType || 'unknown type'})`);
       return;
     }
 
