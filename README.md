@@ -62,6 +62,10 @@ slackctl threads
 # Search messages
 slackctl search "deploy error"
 
+# Download a file attached to a message (read lists each file with its id,
+# including files inside forwarded messages)
+slackctl download F0123ABCDEF --out ./downloads
+
 # Reply without advancing your read cursor (adds a subtle "Sent via AI" sub-caption by default)
 slackctl reply @alice "On it!"
 slackctl reply #general "Fixed in PR #42" --thread 1700000000.123456
