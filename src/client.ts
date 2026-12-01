@@ -136,6 +136,24 @@ export async function slackCall<T = Record<string, unknown>>(
   });
 }
 
+/** Fetch a private Slack file (files.slack.com) with the account's session. */
+export async function fetchSlackFile(
+  accountName: string,
+  url: string
+): Promise<{ contentType: string; data: Buffer }> {
+  await ensureDaemon(accountName);
+  const sock = socketPath(accountName);
+  const res = await unixRequest<{ ok: boolean; error?: string; contentType?: string; base64?: string }>(
+    sock,
+    'POST',
+    '/file',
+    { url },
+    120_000
+  );
+  if (!res.ok || res.base64 === undefined) throw new Error(`File download failed: ${res.error || 'unknown error'}`);
+  return { contentType: res.contentType || '', data: Buffer.from(res.base64, 'base64') };
+}
+
 export async function stopDaemon(accountName: string): Promise<boolean> {
   const sock = socketPath(accountName);
   const health = await getDaemonHealth(accountName);

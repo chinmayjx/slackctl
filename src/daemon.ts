@@ -145,6 +145,42 @@ class SlackDaemon {
     return data;
   }
 
+  private async fetchFile(url: string): Promise<{ ok: boolean; error?: string; contentType?: string; base64?: string }> {
+    let host: string;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'https:') return { ok: false, error: 'only https URLs are allowed' };
+      host = u.hostname.toLowerCase();
+    } catch {
+      return { ok: false, error: 'invalid URL' };
+    }
+    // The session token must only ever go to Slack's own file hosts.
+    if (host !== 'files.slack.com' && !host.endsWith('.slack.com')) {
+      return { ok: false, error: `refusing to send Slack credentials to ${host}` };
+    }
+    if (!this.context || !this.page || this.page.isClosed()) {
+      await this.initBrowser();
+    }
+    const get = () =>
+      this.context!.request.get(url, {
+        headers: { Authorization: `Bearer ${this.token}` },
+        maxRedirects: 5,
+      });
+    let res = await get();
+    if (res.status() === 401 || res.status() === 403) {
+      await this.loadTokenFromPage(this.page!);
+      res = await get();
+    }
+    if (!res.ok()) return { ok: false, error: `HTTP ${res.status()} from ${host}` };
+    const contentType = res.headers()['content-type'] || '';
+    // Slack answers an expired/unauthorised file link with its HTML sign-in page.
+    if (contentType.startsWith('text/html')) {
+      return { ok: false, error: 'got an HTML page instead of the file (session not authorised for it?)' };
+    }
+    const body = await res.body();
+    return { ok: true, contentType, base64: body.toString('base64') };
+  }
+
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.queue.then(fn, fn);
     this.queue = next.catch(() => undefined);
@@ -204,6 +240,25 @@ class SlackDaemon {
                 this.executeApi(payload.method!, payload.params || {})
               );
               send(200, result);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              send(500, { ok: false, error: msg });
+            }
+          })();
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/file') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          void (async () => {
+            try {
+              const payload = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { url?: string };
+              if (!payload.url) return send(400, { ok: false, error: 'missing url' });
+              const result = await this.enqueue(() => this.fetchFile(payload.url!));
+              send(result.ok ? 200 : 502, result);
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
               send(500, { ok: false, error: msg });

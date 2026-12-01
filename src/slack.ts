@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { CACHE_DIR, cachePath, ensureDir, getDefaultWatermark, type AccountConfig } from './config.js';
-import { slackCall } from './client.js';
+import { fetchSlackFile, slackCall } from './client.js';
 
 interface NameCache {
   updatedAt: number;
@@ -294,6 +295,20 @@ export async function getUnreads(account: AccountConfig): Promise<UnreadsSummary
   };
 }
 
+export interface FileRef {
+  id: string;
+  name: string;
+  mimetype?: string;
+  size?: number;
+  url?: string;
+}
+
+export interface ForwardedMessage {
+  author: string;
+  text: string;
+  files: FileRef[];
+}
+
 export interface FormattedMessage {
   ts: string;
   time: string;
@@ -302,6 +317,30 @@ export interface FormattedMessage {
   text: string;
   threadTs?: string;
   replyCount?: number;
+  files?: FileRef[];
+  forwarded?: ForwardedMessage[];
+}
+
+interface RawFile {
+  id?: string;
+  name?: string;
+  title?: string;
+  mimetype?: string;
+  size?: number;
+  url_private?: string;
+  url_private_download?: string;
+}
+
+function toFileRefs(files: RawFile[] | undefined): FileRef[] {
+  return (files || [])
+    .filter((f) => f.id)
+    .map((f) => ({
+      id: f.id!,
+      name: f.name || f.title || f.id!,
+      mimetype: f.mimetype,
+      size: f.size,
+      url: f.url_private_download || f.url_private,
+    }));
 }
 
 export async function readMessages(
@@ -331,6 +370,15 @@ export async function readMessages(
       }>;
       thread_ts?: string;
       reply_count?: number;
+      files?: RawFile[];
+      attachments?: Array<{
+        author_name?: string;
+        author_subname?: string;
+        text?: string;
+        fallback?: string;
+        is_share?: boolean;
+        files?: RawFile[];
+      }>;
     }>;
   }>(account.name, method, params);
 
@@ -365,6 +413,15 @@ export async function readMessages(
       text: sectionText || (m.text || '').trim(),
       threadTs: m.thread_ts,
       replyCount: m.reply_count,
+      files: toFileRefs(m.files),
+      // Forwarded/shared messages arrive as attachments, often with their own files.
+      forwarded: (m.attachments || [])
+        .filter((a) => a.author_name || a.files?.length || a.is_share)
+        .map((a) => ({
+          author: a.author_name || a.author_subname || 'unknown',
+          text: (a.text || a.fallback || '').trim(),
+          files: toFileRefs(a.files),
+        })),
     });
   }
 
@@ -552,4 +609,37 @@ export async function replyMessage(
     restored,
     watermark: wm || undefined,
   };
+}
+
+/**
+ * Download a Slack file by id (F…) or private URL. `out` may be a file path or an existing directory
+ * (default: current directory, keeping Slack's file name). Returns where it was written.
+ */
+export async function downloadFile(
+  account: AccountConfig,
+  idOrUrl: string,
+  out?: string
+): Promise<{ path: string; bytes: number; contentType: string; name: string; id?: string }> {
+  let url = idOrUrl;
+  let name = '';
+  let id: string | undefined;
+  if (/^F[A-Z0-9]{6,}$/.test(idOrUrl)) {
+    id = idOrUrl;
+    const info = await slackCall<{ file?: RawFile }>(account.name, 'files.info', { file: idOrUrl });
+    if (!info.ok || !info.file) throw new Error(`files.info failed for ${idOrUrl}: ${info.error || 'no file'}`);
+    url = info.file.url_private_download || info.file.url_private || '';
+    name = info.file.name || info.file.title || idOrUrl;
+    if (!url) throw new Error(`File ${idOrUrl} has no downloadable URL (external or deleted file?)`);
+  } else if (!/^https:\/\//.test(idOrUrl)) {
+    throw new Error('Expected a file id (F…) or an https://files.slack.com/... URL');
+  }
+  if (!name) name = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'slack-file');
+  const safeName = name.replace(/[\/\\]/g, '_');
+  const { data, contentType } = await fetchSlackFile(account.name, url);
+  let dest = out || '.';
+  if (fs.existsSync(dest) && fs.statSync(dest).isDirectory()) {
+    dest = path.join(dest, id && !safeName.startsWith(id) ? `${id}-${safeName}` : safeName);
+  }
+  fs.writeFileSync(dest, data);
+  return { path: path.resolve(dest), bytes: data.length, contentType, name, id };
 }
