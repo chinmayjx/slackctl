@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { chromium, type Page } from 'playwright';
 import {
+  IGNORED_DEFAULT_ARGS,
   ensureDir,
   loadStore,
   profileDir,
@@ -84,6 +85,7 @@ export async function authLogin(
   const context = await chromium.launchPersistentContext(dir, {
     headless: false,
     executablePath: resolveExecutablePath(),
+    ignoreDefaultArgs: IGNORED_DEFAULT_ARGS,
     viewport: { width: 1280, height: 860 },
     args: ['--disable-blink-features=AutomationControlled'],
   });

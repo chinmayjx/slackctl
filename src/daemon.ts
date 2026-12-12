@@ -8,6 +8,7 @@ import {
   ensureDir,
   profileDir,
   resolveAccount,
+  IGNORED_DEFAULT_ARGS,
   resolveExecutablePath,
   socketPath,
   type AccountConfig,
@@ -96,6 +97,7 @@ class SlackDaemon {
       this.context = await chromium.launchPersistentContext(dir, {
         headless: true,
         executablePath: resolveExecutablePath(),
+        ignoreDefaultArgs: IGNORED_DEFAULT_ARGS,
         args: ['--disable-blink-features=AutomationControlled'],
       });
       this.page = this.context.pages()[0] || (await this.context.newPage());

@@ -58,6 +58,17 @@ export function resolveExecutablePath(): string | undefined {
   return undefined;
 }
 
+/**
+ * Playwright default Chrome flags that slackctl must not pass.
+ *
+ * `--disable-extensions`: endpoint-management agents (seen with ManageEngine
+ * UEMS on macOS) SIGKILL any Chrome started with it, because it would switch
+ * off their policy-installed extensions. Chrome then dies within ~20ms and
+ * Playwright only reports "Target page, context or browser has been closed".
+ * slackctl's profile has no extensions of its own, so it has no need for it.
+ */
+export const IGNORED_DEFAULT_ARGS = ['--disable-extensions'];
+
 export function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
